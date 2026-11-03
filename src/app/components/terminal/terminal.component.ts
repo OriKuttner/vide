@@ -13,6 +13,7 @@ import {
 	inject,
 	effect,
 	signal,
+	untracked,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Terminal, ITheme } from '@xterm/xterm';
@@ -98,6 +99,7 @@ export class TerminalComponent implements AfterViewInit, OnDestroy {
 	private unlistenData: UnlistenFn | null = null;
 	private unlistenExit: UnlistenFn | null = null;
 	private isInitialized = false;
+	private isStartingSession = false;
 	private lastWorkspacePath: string | null = null;
 
 	// Panel dragging state
@@ -108,10 +110,15 @@ export class TerminalComponent implements AfterViewInit, OnDestroy {
 	private startHeight = 0;
 
 	constructor() {
-		// Whenever visibility becomes true, recalculate dimensions and focus
+		// Whenever visibility becomes true, recalculate dimensions, focus, and revive exited session
 		effect(() => {
 			const visible = this.terminalService.terminalVisible();
 			if (visible && this.term && this.fitAddon) {
+				untracked(() => {
+					if (this.isInitialized && !this.terminalService.isSessionActive() && !this.isStartingSession) {
+						this.terminalService.restartTerminal();
+					}
+				});
 				requestAnimationFrame(() => {
 					this.fit();
 					this.term?.focus();
@@ -133,11 +140,13 @@ export class TerminalComponent implements AfterViewInit, OnDestroy {
 
 		// Listen to restart trigger
 		effect(() => {
-			this.terminalService.restartTrigger();
-			if (this.isInitialized) {
-				this.term?.reset();
-				this.applyTheme();
-				this.initSession();
+			const trigger = this.terminalService.restartTrigger();
+			if (trigger > 0 && this.isInitialized) {
+				untracked(() => {
+					this.term?.reset();
+					this.applyTheme();
+					this.initSession();
+				});
 			}
 		});
 
@@ -193,8 +202,14 @@ export class TerminalComponent implements AfterViewInit, OnDestroy {
 		this.term.open(this.terminalContainerRef.nativeElement);
 		this.applyTheme();
 
-		// Forward keystrokes to PTY backend
+		// Forward keystrokes to PTY backend, or restart session if it has exited
 		this.term.onData((data) => {
+			if (!this.terminalService.isSessionActive()) {
+				if (!this.isStartingSession) {
+					this.terminalService.restartTerminal();
+				}
+				return;
+			}
 			if (isTauriApp()) {
 				const currentSessionId = this.terminalService.activeSessionId();
 				invoke('pty_write', { sessionId: currentSessionId, data }).catch((err) => {
@@ -205,7 +220,7 @@ export class TerminalComponent implements AfterViewInit, OnDestroy {
 
 		// Forward terminal size changes to PTY backend
 		this.term.onResize((size) => {
-			if (isTauriApp()) {
+			if (isTauriApp() && this.terminalService.isSessionActive()) {
 				const currentSessionId = this.terminalService.activeSessionId();
 				invoke('pty_resize', { sessionId: currentSessionId, cols: size.cols, rows: size.rows }).catch((err) => {
 					console.warn('Failed to resize PTY:', err);
@@ -249,6 +264,7 @@ export class TerminalComponent implements AfterViewInit, OnDestroy {
 	private async initSession(): Promise<void> {
 		if (!this.term || !this.fitAddon) return;
 
+		this.isStartingSession = true;
 		const sessionId = this.terminalService.activeSessionId();
 
 		// Clean up existing listeners
@@ -270,7 +286,7 @@ export class TerminalComponent implements AfterViewInit, OnDestroy {
 
 				// Listen for process exit
 				this.unlistenExit = await listen(`pty-exit:${sessionId}`, () => {
-					this.term?.write('\r\n\x1b[33m[Process completed]\x1b[0m\r\n');
+					this.term?.write('\r\n\x1b[33m[Process completed - press any key to restart]\x1b[0m\r\n');
 					this.terminalService.isSessionActive.set(false);
 				});
 
@@ -301,9 +317,12 @@ export class TerminalComponent implements AfterViewInit, OnDestroy {
 			} catch (err: any) {
 				this.term.write(`\r\n\x1b[31mFailed to start terminal session: ${err?.message || err}\x1b[0m\r\n`);
 				this.terminalService.isSessionActive.set(false);
+			} finally {
+				this.isStartingSession = false;
 			}
 		} else {
 			this.term.write('\r\n\x1b[33mIntegrated terminal is only available in the desktop application.\x1b[0m\r\n');
+			this.isStartingSession = false;
 		}
 	}
 
