@@ -15,14 +15,40 @@ export class InlineCompletionService {
 	private readonly aiService = inject(AiService);
 	private currentAbortController: AbortController | null = null;
 	private isRegistered = false;
-	private readonly modelEditVersions = new Map<string, number>();
+	/** Last typing edit per model: version id and the inserted text ranges (start/end positions) */
+	private readonly modelEditVersions = new Map<
+		string,
+		{
+			version: number;
+			ranges: { startLine: number; startCol: number; endLine: number; endCol: number }[];
+		}
+	>();
 	private readonly lastHandledVersions = new Map<string, number>();
 
 	private attachModelListeners(model: MonacoType.editor.ITextModel): void {
 		const uriStr = model.uri.toString();
 		const sub = model.onDidChangeContent((e) => {
-			if (!e.isFlush && e.changes.length > 0) {
-				this.modelEditVersions.set(uriStr, model.getVersionId());
+			if (e.isFlush || e.changes.length === 0) {
+				return;
+			}
+			// Only insertions count as typing (deletions / undo of text are ignored)
+			const ranges = e.changes
+				.filter((c) => c.text.length > 0)
+				.map((c) => {
+					const lines = c.text.split(/\r\n|\r|\n/);
+					const startLine = c.range.startLineNumber;
+					const startCol = c.range.startColumn;
+					const endLine = startLine + lines.length - 1;
+					const endCol =
+						lines.length === 1
+							? startCol + lines[0].length
+							: lines[lines.length - 1].length + 1;
+					return { startLine, startCol, endLine, endCol };
+				});
+			if (ranges.length > 0) {
+				this.modelEditVersions.set(uriStr, { version: model.getVersionId(), ranges });
+			} else {
+				this.modelEditVersions.delete(uriStr);
 			}
 		});
 		model.onWillDispose(() => {
@@ -101,55 +127,35 @@ export class InlineCompletionService {
 							return { items: [] };
 						}
 
-						// 2. Only trigger on specific keys or line indentation
-						const lineBeforeCursor = model.getValueInRange({
-							startLineNumber: position.lineNumber,
-							startColumn: 1,
-							endLineNumber: position.lineNumber,
-							endColumn: position.column,
-						});
-
-						const isOnlyIndentation = lineBeforeCursor.trim().length === 0;
-						const lastChar =
-							lineBeforeCursor.length > 0
-								? lineBeforeCursor[lineBeforeCursor.length - 1]
-								: '';
-						const triggerChars = [
-							' ',
-							'\t',
-							'(',
-							')',
-							'{',
-							'}',
-							'[',
-							']',
-							'=',
-							':',
-							';',
-							',',
-							'>',
-							'<',
-							'$',
-							'.',
-							'"',
-							"'",
-						];
-						const isTriggerKey = triggerChars.includes(lastChar);
-
-						if (!isOnlyIndentation && !isTriggerKey) {
-							return { items: [] };
-						}
-
-						// 3. NEVER trigger suggestions or thinking on cursor movement without actual text edits
+						// 2. Trigger ONLY right after typing a character (any character, including space).
+						// Cursor movement (arrows, mouse clicks, etc.) must never trigger suggestions.
 						const uriStr = model.uri.toString();
-						const lastEditVersion = this.modelEditVersions.get(uriStr);
-						const lastHandledVersion = this.lastHandledVersions.get(uriStr);
+						const lastEdit = this.modelEditVersions.get(uriStr);
+						const currentVersion = model.getVersionId();
 
-						if (!lastEditVersion || lastEditVersion === lastHandledVersion) {
+						// No typing edit, or the content has changed since (e.g. deletion / undo)
+						if (!lastEdit || lastEdit.version !== currentVersion) {
 							return { items: [] };
 						}
 
-						this.lastHandledVersions.set(uriStr, lastEditVersion);
+						// This typing edit was already handled - any further call is a cursor move
+						if (this.lastHandledVersions.get(uriStr) === currentVersion) {
+							return { items: [] };
+						}
+
+						// Cursor must be inside the inserted text range (handles auto-closing pairs)
+						const ln = position.lineNumber;
+						const col = position.column;
+						const isAtTypedPosition = lastEdit.ranges.some(
+							(r) =>
+								(ln > r.startLine || (ln === r.startLine && col >= r.startCol)) &&
+								(ln < r.endLine || (ln === r.endLine && col <= r.endCol)),
+						);
+						if (!isAtTypedPosition) {
+							return { items: [] };
+						}
+
+						this.lastHandledVersions.set(uriStr, currentVersion);
 					}
 
 					// Abort previous in-flight AI request if any and immediately hide widget

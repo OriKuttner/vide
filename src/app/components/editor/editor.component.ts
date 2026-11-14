@@ -907,8 +907,8 @@ ${rawContent}
 		// Configure TypeScript & JavaScript defaults for IntelliSense & diagnostics
 		const tsLang = (monaco.languages as any).typescript;
 		if (tsLang) {
-			// Ignore errors related to missing external module definitions and import.meta in non-ESM targets
-			const ignoredCodes = [2307, 2792, 7016, 2688, 1343, 1470];
+			// Ignore errors related to missing external module definitions, dynamic imports in non-ESM, and import.meta
+			const ignoredCodes = [1323, 1343, 1470, 2307, 2688, 2792, 7016];
 
 			tsLang.typescriptDefaults?.setDiagnosticsOptions({
 				noSemanticValidation: false,
@@ -968,11 +968,11 @@ ${rawContent}
 
 					const markers = monaco.editor.getModelMarkers({ resource: uri });
 					const hasBad = markers.some((m) =>
-						[1343, 1470, 2307, 2792, 7016, 2688].includes(Number(m.code)),
+						[1323, 1343, 1470, 2307, 2688, 2792, 7016].includes(Number(m.code)),
 					);
 					if (hasBad) {
 						const cleanMarkers = markers.filter(
-							(m) => ![1343, 1470, 2307, 2792, 7016, 2688].includes(Number(m.code)),
+							(m) => ![1323, 1343, 1470, 2307, 2688, 2792, 7016].includes(Number(m.code)),
 						);
 						const model = monaco.editor.getModel(uri);
 						if (model && !model.isDisposed()) {
