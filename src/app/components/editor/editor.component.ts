@@ -35,6 +35,7 @@ import { EditorConfigService } from '../../services/editor-config.service';
 // @ts-ignore
 import { MenuRegistry, MenuId } from 'monaco-editor/platform/actions/common/actions.js';
 import { registerOmniFlux } from '../../languages/omniflux.language';
+import { registerPhpLanguageEnhancements } from '../../languages/php.language';
 import { registerAllLanguageSnippets } from '../../languages/snippets.registry';
 import {
 	WorkspaceFile,
@@ -760,6 +761,7 @@ ${rawContent}
 	ngOnInit(): void {
 		this.initMonacoEnvironment();
 		registerOmniFlux(monaco);
+		registerPhpLanguageEnhancements(monaco);
 		registerAllLanguageSnippets(monaco);
 		this.inlineCompletionService.registerProviders(monaco);
 		this.symbolNavigationService.registerProviders(monaco);
